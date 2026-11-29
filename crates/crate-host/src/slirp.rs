@@ -69,6 +69,8 @@ impl UserNet {
     /// fec0::/64, the host fec0::2 and the DNS forwarder fec0::3, the guest
     /// configuring itself from router advertisements.
     pub fn with_ipv6(forwards: Vec<PortForward>, ipv6: bool) -> Result<Arc<Self>> {
+        #[cfg(target_os = "android")]
+        prepare_resolv_conf();
         let mut fds = [0; 2];
         // SAFETY: pipe writes two descriptors into the array.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -150,6 +152,21 @@ struct InAddr(u32);
 #[repr(C, align(4))]
 #[derive(Clone, Copy)]
 struct In6Addr([u8; 16]);
+
+#[cfg(target_os = "android")]
+fn prepare_resolv_conf() {
+    use std::os::unix::ffi::OsStrExt;
+    if std::env::var_os("SLIRP_RESOLV_CONF").is_some() {
+        return;
+    }
+    let path = std::env::temp_dir().join("crate-resolv.conf");
+    if std::fs::write(&path, "nameserver 1.1.1.1\nnameserver 8.8.8.8\n").is_err() {
+        return;
+    }
+    if let Ok(value) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+        unsafe { libc::setenv(c"SLIRP_RESOLV_CONF".as_ptr(), value.as_ptr(), 0) };
+    }
+}
 
 /// SlirpConfig, as libslirp.h (4.9) lays it out; version 4 of its fields.
 #[repr(C)]

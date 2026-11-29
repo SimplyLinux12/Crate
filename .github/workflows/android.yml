@@ -11,17 +11,21 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.net && 'android-net' || 'android' }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.net }}
     strategy:
       fail-fast: false
       matrix:
-        net: [false, true]
+        include:
+          - { name: android, net: false, gpu: false, zip: crate-android-arm64 }
+          - { name: android-net, net: true, gpu: false, zip: crate-android-arm64-net }
+          - { name: android-gpu, net: true, gpu: true, zip: crate-android-arm64-gpu }
     env:
       API: "28"
       TARGET: aarch64-linux-android
       SLIRP_VERSION: v4.9.1
+      NAME: ${{ matrix.zip }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
@@ -32,7 +36,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: android-${{ matrix.net }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
       - name: Toolchain
         run: |
           NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
@@ -42,6 +46,8 @@ jobs:
           echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android${API}-clang" >> "$GITHUB_ENV"
           echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
           echo 'RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-rpath,$ORIGIN/../lib/arm64-v8a -C link-arg=-Wl,-rpath,$ORIGIN' >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_LTO=fat" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1" >> "$GITHUB_ENV"
       - name: libslirp
         if: matrix.net
         run: |
@@ -50,6 +56,11 @@ jobs:
           pip install meson
           git clone --depth 1 --branch "$SLIRP_VERSION" https://gitlab.freedesktop.org/slirp/libslirp.git slirp-src
           cd slirp-src
+          for f in $(grep -l '"/etc/resolv.conf"' src/*.c); do
+            sed -i 's|"/etc/resolv.conf"|(getenv("SLIRP_RESOLV_CONF") ? getenv("SLIRP_RESOLV_CONF") : "/etc/resolv.conf")|g' "$f"
+            sed -i '1i #include <stdlib.h>' "$f"
+          done
+          grep -rn 'SLIRP_RESOLV_CONF' src | cut -c1-160
           mkdir -p subprojects
           meson wrap install glib
           meson wrap install pcre2
@@ -89,6 +100,71 @@ jobs:
           echo "SLIRP_LIB_DIR=$GITHUB_WORKSPACE/slirp-libs" >> "$GITHUB_ENV"
           echo "SLIRP_EXTRA_LIBS=" >> "$GITHUB_ENV"
           echo "SLIRP_DYLIBS=glib-2.0" >> "$GITHUB_ENV"
+      - name: virglrenderer
+        if: matrix.gpu
+        run: |
+          pip install pyyaml
+          git clone --depth 1 --branch 1.1.0 https://gitlab.freedesktop.org/virgl/virglrenderer.git virgl-src \
+            || git clone --depth 1 https://gitlab.freedesktop.org/virgl/virglrenderer.git virgl-src
+          cd virgl-src
+          git log -1 --format='virglrenderer %h %s'
+          mkdir -p subprojects "$GITHUB_WORKSPACE/fakepc"
+          meson wrap install libepoxy
+          for n in egl glesv2 gles2 gl; do
+            case $n in egl) L=-lEGL;; *) L=-lGLESv2;; esac
+            printf 'Name: %s\nDescription: %s\nVersion: 1.5\nLibs: %s\nCflags:\n' "$n" "$n" "$L" > "$GITHUB_WORKSPACE/fakepc/$n.pc"
+          done
+          cat > android.ini <<INI
+          [binaries]
+          c = '$BIN/aarch64-linux-android${API}-clang'
+          cpp = '$BIN/aarch64-linux-android${API}-clang++'
+          ar = '$GITHUB_WORKSPACE/ar-nothin.sh'
+          strip = '$BIN/llvm-strip'
+          pkg-config = 'pkg-config'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          [properties]
+          pkg_config_libdir = ['$GITHUB_WORKSPACE/fakepc']
+          [built-in options]
+          c_link_args = ['-Wl,-z,max-page-size=16384']
+          INI
+          python3 - > opts.txt <<'PY'
+          import re
+          txt = open('meson_options.txt').read()
+          blocks = re.findall(r"option\(\s*'([^']+)'(.*?)\)\s*(?=option\(|$)", txt, re.S)
+          want = {'platforms': '[]', 'tests': 'false', 'venus': 'false', 'video': 'false',
+                  'fuzzer': 'false', 'unstable_apis': 'false', 'minigbm_allocation': 'false',
+                  'valgrind': 'false', 'drm': 'false', 'drm-renderers': '[]',
+                  'render-server-worker': 'thread', 'tracing': 'none'}
+          for name, body in blocks:
+              if name not in want:
+                  continue
+              kind = re.search(r"type\s*:\s*'([^']+)'", body)
+              kind = kind.group(1) if kind else ''
+              value = want[name]
+              if kind == 'feature':
+                  value = 'disabled'
+              elif kind == 'boolean' and value not in ('true', 'false'):
+                  continue
+              elif kind == 'array':
+                  value = '[]'
+              elif kind == 'combo' and "'%s'" % value not in body:
+                  continue
+              print('-D%s=%s' % (name, value))
+          PY
+          cat opts.txt
+          meson setup build --cross-file android.ini --buildtype release \
+            --default-library=shared --force-fallback-for=epoxy \
+            -Dlibepoxy:egl=yes -Dlibepoxy:glx=no -Dlibepoxy:x11=false -Dlibepoxy:tests=false \
+            $(cat opts.txt)
+          ninja -C build
+          mkdir -p "$GITHUB_WORKSPACE/gpu-libs"
+          cp "$(find build -name libvirglrenderer.so | head -1)" "$GITHUB_WORKSPACE/gpu-libs/"
+          cp "$(find build -name libepoxy.so | head -1)" "$GITHUB_WORKSPACE/gpu-libs/"
+          for f in "$GITHUB_WORKSPACE"/gpu-libs/*.so; do echo "== $f"; "$BIN/llvm-readelf" -d "$f" | grep -E 'SONAME|NEEDED'; done
       - name: Build
         run: |
           if [ "${{ matrix.net }}" = "true" ]; then FEATURES="--features slirp"; else FEATURES="--no-default-features"; fi
@@ -103,21 +179,20 @@ jobs:
           "$BIN/llvm-readelf" -d target/$TARGET/release/crate-run | grep -E 'NEEDED|RUNPATH|RPATH'
       - name: Package
         run: |
-          NAME=crate-android-arm64${{ matrix.net && '-net' || '' }}
           mkdir -p out/$NAME/lib/arm64-v8a out/$NAME/bin out/$NAME/include
           cp target/$TARGET/release/libcrate_ffi.so out/$NAME/lib/arm64-v8a/libcrate.so
           cp target/$TARGET/release/crate-run out/$NAME/bin/
-          if [ "${{ matrix.net }}" = "true" ]; then cp slirp-libs/libglib-2.0.so out/$NAME/lib/arm64-v8a/; fi
           cp include/crate.h out/$NAME/include/
           cp LICENSE out/$NAME/
+          if [ "${{ matrix.net }}" = "true" ]; then cp slirp-libs/libglib-2.0.so out/$NAME/lib/arm64-v8a/; fi
+          if [ "${{ matrix.gpu }}" = "true" ]; then cp gpu-libs/*.so out/$NAME/lib/arm64-v8a/; fi
           (cd out && zip -r $NAME.zip $NAME && sha256sum $NAME.zip > $NAME.zip.sha256)
-          echo "NAME=$NAME" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.NAME }}
+          name: ${{ matrix.zip }}
           path: |
-            out/${{ env.NAME }}.zip
-            out/${{ env.NAME }}.zip.sha256
+            out/${{ matrix.zip }}.zip
+            out/${{ matrix.zip }}.zip.sha256
       - name: Release
         if: github.ref_type == 'tag'
         env:
