@@ -109,7 +109,16 @@ jobs:
           cd virgl-src
           git log -1 --format='virglrenderer %h %s'
           mkdir -p subprojects "$GITHUB_WORKSPACE/fakepc"
-          meson wrap install libepoxy
+          git clone --depth 1 --branch 1.5.10 https://github.com/anholt/libepoxy.git subprojects/libepoxy
+          grep -rn "declare_dependency\|override_dependency" subprojects/libepoxy --include=meson.build | head
+          if grep -rq "override_dependency" subprojects/libepoxy --include=meson.build; then
+            printf '[wrap-git]\nurl = https://github.com/anholt/libepoxy.git\nrevision = 1.5.10\ndirectory = libepoxy\n\n[provide]\ndependency_names = epoxy\n' > subprojects/libepoxy.wrap
+          else
+            VAR=$(grep -rhoE '^[A-Za-z_0-9]+ *= *declare_dependency' subprojects/libepoxy --include=meson.build | head -1 | sed 's/ *=.*//')
+            echo "epoxy dependency variable: $VAR"
+            printf '[wrap-git]\nurl = https://github.com/anholt/libepoxy.git\nrevision = 1.5.10\ndirectory = libepoxy\n\n[provide]\nepoxy = %s\n' "$VAR" > subprojects/libepoxy.wrap
+          fi
+          cat subprojects/libepoxy.wrap
           for n in egl glesv2 gles2 gl; do
             case $n in egl) L=-lEGL;; *) L=-lGLESv2;; esac
             printf 'Name: %s\nDescription: %s\nVersion: 1.5\nLibs: %s\nCflags:\n' "$n" "$n" "$L" > "$GITHUB_WORKSPACE/fakepc/$n.pc"
