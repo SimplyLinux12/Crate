@@ -303,23 +303,28 @@ impl Gl {
     }
 
     fn create_context(&self, share: EglContext, major: i32, minor: i32) -> EglContext {
-        let attribs = [
+        let mut context = self.new_context(share, major, minor, self.debug);
+        if context.is_null() && self.debug {
+            context = self.new_context(share, major, minor, false);
+        } else if self.debug && !context.is_null() {
+            self.log_messages(context);
+        }
+        context
+    }
+
+    fn new_context(&self, share: EglContext, major: i32, minor: i32, debug: bool) -> EglContext {
+        let mut attribs = vec![
             EGL_CONTEXT_MAJOR_VERSION,
             major,
             EGL_CONTEXT_MINOR_VERSION,
             minor,
-            EGL_CONTEXT_OPENGL_DEBUG,
-            self.debug as i32,
-            EGL_NONE,
         ];
-        // SAFETY: a valid display and config, attributes ending in EGL_NONE.
-        let context = unsafe {
-            (self.egl.eglCreateContext)(self.display, self.config, share, attribs.as_ptr())
-        };
-        if self.debug && !context.is_null() {
-            self.log_messages(context);
+        if debug {
+            attribs.extend([EGL_CONTEXT_OPENGL_DEBUG, 1]);
         }
-        context
+        attribs.push(EGL_NONE);
+        // SAFETY: a valid display and config, attributes ending in EGL_NONE.
+        unsafe { (self.egl.eglCreateContext)(self.display, self.config, share, attribs.as_ptr()) }
     }
 
     /// Has `context` report its GL errors and warnings to the log.
