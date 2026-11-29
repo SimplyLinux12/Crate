@@ -82,7 +82,7 @@ const GL_UNSIGNED_BYTE: u32 = 0x1401;
 
 // virglrenderer.h
 const VIRGL_RENDERER_USE_GLES: c_int = 1 << 4;
-const VIRGL_RENDERER_CALLBACKS_VERSION: c_int = 4;
+const VIRGL_RENDERER_CALLBACKS_VERSION: c_int = if cfg!(target_os = "android") { 3 } else { 4 };
 const CAPSET_VIRGL: u32 = 1;
 const CAPSET_VIRGL2: u32 = 2;
 
