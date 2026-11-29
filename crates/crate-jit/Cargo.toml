@@ -1,0 +1,17 @@
+[package]
+name = "crate-jit"
+description = "Translator: arm64 guest code on an arm64 host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+crate-core.workspace = true
+crate-host.workspace = true
+
+[lints]
+workspace = true

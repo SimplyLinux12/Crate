@@ -1,0 +1,128 @@
+name: android
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.net && 'android-net' || 'android' }}
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.net }}
+    strategy:
+      fail-fast: false
+      matrix:
+        net: [false, true]
+    env:
+      API: "28"
+      TARGET: aarch64-linux-android
+      SLIRP_VERSION: v4.9.1
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add aarch64-linux-android
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: android-${{ matrix.net }}-${{ hashFiles('Cargo.lock') }}
+      - name: Toolchain
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "BIN=$BIN" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$BIN/aarch64-linux-android${API}-clang" >> "$GITHUB_ENV"
+          echo "CC_aarch64_linux_android=$BIN/aarch64-linux-android${API}-clang" >> "$GITHUB_ENV"
+          echo "AR_aarch64_linux_android=$BIN/llvm-ar" >> "$GITHUB_ENV"
+          echo 'RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-rpath,$ORIGIN/../lib/arm64-v8a -C link-arg=-Wl,-rpath,$ORIGIN' >> "$GITHUB_ENV"
+      - name: libslirp
+        if: matrix.net
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config python3-pip
+          pip install meson
+          git clone --depth 1 --branch "$SLIRP_VERSION" https://gitlab.freedesktop.org/slirp/libslirp.git slirp-src
+          cd slirp-src
+          mkdir -p subprojects
+          meson wrap install glib
+          meson wrap install pcre2
+          meson wrap install libffi
+          meson wrap install zlib
+          meson wrap install proxy-libintl
+          printf '#!/bin/sh\nf=$(printf "%%s" "$1" | tr -d T)\nshift\nexec "%s/llvm-ar" "$f" "$@"\n' "$BIN" > "$GITHUB_WORKSPACE/ar-nothin.sh"
+          chmod +x "$GITHUB_WORKSPACE/ar-nothin.sh"
+          cat > android.ini <<INI
+          [binaries]
+          c = '$BIN/aarch64-linux-android${API}-clang'
+          cpp = '$BIN/aarch64-linux-android${API}-clang++'
+          ar = '$GITHUB_WORKSPACE/ar-nothin.sh'
+          strip = '$BIN/llvm-strip'
+          pkg-config = 'false'
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          [built-in options]
+          default_library = 'static'
+          INI
+          meson setup build --cross-file android.ini --buildtype release \
+            --default-library=static --wrap-mode=forcefallback \
+            -Dprefer_static=true -Dglib:default_library=static \
+            -Dglib:tests=false -Dglib:introspection=disabled -Dglib:libmount=disabled \
+            -Dglib:selinux=disabled -Dglib:xattr=false -Dglib:nls=disabled
+          ninja -C build
+          mkdir -p "$GITHUB_WORKSPACE/slirp-libs"
+          find build -name '*.a' -exec cp {} "$GITHUB_WORKSPACE/slirp-libs/" \;
+          GLIB=$(find build -name libglib-2.0.so | head -1)
+          [ -n "$GLIB" ] || { echo "libglib-2.0.so was not built"; exit 1; }
+          cp "$GLIB" "$GITHUB_WORKSPACE/slirp-libs/"
+          ls -la "$GITHUB_WORKSPACE/slirp-libs"
+          "$BIN/llvm-readelf" -d "$GLIB" | grep -E 'SONAME|NEEDED'
+          echo "SLIRP_LIB_DIR=$GITHUB_WORKSPACE/slirp-libs" >> "$GITHUB_ENV"
+          echo "SLIRP_EXTRA_LIBS=" >> "$GITHUB_ENV"
+          echo "SLIRP_DYLIBS=glib-2.0" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          if [ "${{ matrix.net }}" = "true" ]; then FEATURES="--features slirp"; else FEATURES="--no-default-features"; fi
+          cargo rustc --release --lib -p crate-ffi $FEATURES --target "$TARGET" --crate-type cdylib
+          cargo build --release -p crate-run $FEATURES --target "$TARGET"
+      - name: Check symbols
+        run: |
+          UNDEF=$("$BIN/llvm-nm" -D --undefined-only target/$TARGET/release/libcrate_ffi.so | grep -E ' (crate|_crate|slirp_)' || true)
+          [ -z "$UNDEF" ] || { echo "$UNDEF"; exit 1; }
+          "$BIN/llvm-nm" -D target/$TARGET/release/libcrate_ffi.so | grep -E ' T crate_' | head -5
+          "$BIN/llvm-readelf" -d target/$TARGET/release/libcrate_ffi.so | grep -E 'NEEDED|RUNPATH|RPATH'
+          "$BIN/llvm-readelf" -d target/$TARGET/release/crate-run | grep -E 'NEEDED|RUNPATH|RPATH'
+      - name: Package
+        run: |
+          NAME=crate-android-arm64${{ matrix.net && '-net' || '' }}
+          mkdir -p out/$NAME/lib/arm64-v8a out/$NAME/bin out/$NAME/include
+          cp target/$TARGET/release/libcrate_ffi.so out/$NAME/lib/arm64-v8a/libcrate.so
+          cp target/$TARGET/release/crate-run out/$NAME/bin/
+          if [ "${{ matrix.net }}" = "true" ]; then cp slirp-libs/libglib-2.0.so out/$NAME/lib/arm64-v8a/; fi
+          cp include/crate.h out/$NAME/include/
+          cp LICENSE out/$NAME/
+          (cd out && zip -r $NAME.zip $NAME && sha256sum $NAME.zip > $NAME.zip.sha256)
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            out/${{ env.NAME }}.zip
+            out/${{ env.NAME }}.zip.sha256
+      - name: Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "crate $GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" out/$NAME.zip out/$NAME.zip.sha256 --clobber

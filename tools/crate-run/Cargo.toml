@@ -1,0 +1,27 @@
+[package]
+name = "crate-run"
+description = "Runs a crate machine from the command line, for development"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["slirp"]
+slirp = ["crate-host/slirp"]
+
+[dependencies]
+crate-core.workspace = true
+crate-host.workspace = true
+crate-virt.workspace = true
+crate-jit.workspace = true
+crate-vnc.workspace = true
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+crate-hvf.workspace = true
+
+[lints]
+workspace = true
