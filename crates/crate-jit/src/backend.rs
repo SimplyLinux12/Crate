@@ -2421,8 +2421,8 @@ impl Cpu {
             r if r == sr::ID_AA64MMFR0_EL1 => ID_AA64MMFR0,
             r if r == sr::ID_AA64PFR0_EL1 => ID_AA64PFR0,
             r if r == sr::ID_AA64DFR0_EL1 => ID_AA64DFR0,
-            r if r == sr::ID_AA64ISAR0_EL1 => ID_AA64ISAR0,
-            r if r == sr::ID_AA64ISAR1_EL1 => ID_AA64ISAR1,
+            r if r == sr::ID_AA64ISAR0_EL1 => host_isar().0,
+            r if r == sr::ID_AA64ISAR1_EL1 => host_isar().1,
             r if r == sr::OSLSR_EL1 => {
                 // OSLM = 0b10 (the v8 model), OSLK (bit 1) from the OS lock.
                 0b1000 | (self.state.debug.oslock & 2)
@@ -2633,6 +2633,45 @@ const ID_AA64ISAR0: u64 =
 /// ID_AA64ISAR1_EL1: DC CVAP (DPB 1, a no-op here), FJCVTZS (JSCVT 1), the
 /// complex-number instructions (FCMA 1) and LDAPR (LRCPC 1).
 const ID_AA64ISAR1: u64 = (1 << 20) | (1 << 16) | (1 << 12) | 1;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn host_hwcap() -> Option<u64> {
+    let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) } as u64;
+    (hwcap != 0).then_some(hwcap)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn host_hwcap() -> Option<u64> {
+    None
+}
+
+fn host_isar() -> (u64, u64) {
+    static ISAR: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+    *ISAR.get_or_init(|| {
+        let Some(hwcap) = host_hwcap() else {
+            return (ID_AA64ISAR0, ID_AA64ISAR1);
+        };
+        let has = |bit: u32| hwcap & (1 << bit) != 0;
+        let mut isar0 = ID_AA64ISAR0;
+        if !has(3) {
+            isar0 &= !(0xf << 4);
+        } else if !has(4) {
+            isar0 = (isar0 & !(0xf << 4)) | (1 << 4);
+        }
+        for (bit, shift) in [(5, 8), (6, 12), (7, 16), (12, 28), (20, 44)] {
+            if !has(bit) {
+                isar0 &= !(0xf << shift);
+            }
+        }
+        let mut isar1 = ID_AA64ISAR1;
+        for (bit, shift) in [(13, 12), (14, 16), (15, 20)] {
+            if !has(bit) {
+                isar1 &= !(0xf << shift);
+            }
+        }
+        (isar0, isar1)
+    })
+}
 
 fn is_id_space(r: SysReg) -> bool {
     r.op0() == 3 && r.op1() == 0 && r.crn() == 0 && (0..8).contains(&r.crm())

@@ -514,6 +514,8 @@ impl Inner {
     /// Loads the libraries and starts virglrenderer.
     fn start() -> Result<Self> {
         let egl_library = Library::open(&library_names("CRATE_EGL", EGL_NAMES))?;
+        #[cfg(target_os = "android")]
+        let _ = Library::open(&["libepoxy.so".to_string()]);
         let virgl_library = Library::open(&library_names("CRATE_VIRGLRENDERER", VIRGL_NAMES))?;
         let egl = EglFunctions::load(|name| egl_library.symbol(name))?;
         let virgl = VirglFunctions::load(|name| virgl_library.symbol(name))?;

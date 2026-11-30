@@ -247,6 +247,7 @@ pub fn decode(word: u32, pc: u64) -> Op {
         // Data processing -- register.
         0b0101 | 0b1101 => decode_data_reg(word),
         // Data processing -- SIMD and floating point.
+        0b0111 | 0b1111 if word >> 24 == 0xce => Op::Undefined,
         0b0111 | 0b1111 => Op::Copy,
         // Reserved / unallocated (op0 0b0000 is reserved; SVE is 0b0010).
         _ => Op::Undefined,
@@ -886,6 +887,16 @@ mod tests {
         }
         // add x0, x1, #4 (no SP) copies
         assert_eq!(decode(0x91001020, 0x1000), Op::Copy);
+    }
+
+    #[test]
+    fn traps_unadvertised_crypto() {
+        for w in [0xce62c020u32, 0xce020c20, 0xce628020, 0xcec08020, 0xce804020] {
+            assert_eq!(decode(w, 0x1000), Op::Undefined, "{w:#x}");
+        }
+        for w in [0x6e221c20u32, 0x4e284820, 0x5e280820] {
+            assert_eq!(decode(w, 0x1000), Op::Copy, "{w:#x}");
+        }
     }
 
     #[test]
