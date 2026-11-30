@@ -891,7 +891,13 @@ mod tests {
 
     #[test]
     fn traps_unadvertised_crypto() {
-        for w in [0xce62c020u32, 0xce020c20, 0xce628020, 0xcec08020, 0xce804020] {
+        for w in [
+            0xce62c020u32,
+            0xce020c20,
+            0xce628020,
+            0xcec08020,
+            0xce804020,
+        ] {
             assert_eq!(decode(w, 0x1000), Op::Undefined, "{w:#x}");
         }
         for w in [0x6e221c20u32, 0x4e284820, 0x5e280820] {
